@@ -102,7 +102,7 @@ describe("desktop application entry (React + coss ui)", () => {
     fireEvent.click(screen.getByRole("button", { name: "从文件夹添加" }));
 
     const dialog = await screen.findByRole("dialog");
-    expect(within(dialog).getByText("找到 2 个可以添加的 Skill")).toBeTruthy();
+    expect(await within(dialog).findByText("找到 2 个可以添加的 Skill")).toBeTruthy();
 
     fireEvent.click(within(dialog).getByRole("button", { name: "选择要添加的 Skill…" }));
     const checkboxes = within(dialog).getAllByRole("checkbox");
