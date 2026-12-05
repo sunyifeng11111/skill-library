@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
 
-import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { createElement } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { startApp } from "../src/app";
@@ -202,6 +202,50 @@ describe("agent management (React + coss ui)", () => {
     const undoBtn = await screen.findByRole("button", { name: "撤销" });
     fireEvent.click(undoBtn);
     await waitFor(() => expect(agents.undoCategorySync).toHaveBeenCalledWith("sync-undo-1"));
+  });
+
+  it.each(["hover", "window blur"])("dismisses the category undo toast after %s", async (interaction) => {
+    const afterDisable = baseSnapshot();
+    const initial: LibrarySnapshot = {
+      ...afterDisable,
+      agents: [{ ...afterDisable.agents![0], syncedCategories: ["writing"] }],
+    };
+    const agents = createAgentGateway({
+      setCategorySync: vi.fn().mockResolvedValue({
+        library: afterDisable,
+        impact: { enabled: 0, disabled: 1, retainedDirect: 0 },
+        undo: "sync-undo-1",
+      }),
+    });
+    const root = document.createElement("div");
+    document.body.append(root);
+    stop = await startApp(root, createDesktop(initial, agents));
+    fireEvent.click(screen.getByRole("button", { name: "Claude Code" }));
+    const categorySwitch = await screen.findByRole("switch", { name: "整类自动开启「写作」" });
+
+    vi.useFakeTimers();
+    try {
+      await act(async () => {
+        fireEvent.click(categorySwitch);
+      });
+      const notice = screen.getByText("已关闭「写作」的整类自动开启。");
+      expect(screen.getByRole("button", { name: "撤销" })).toBeTruthy();
+
+      if (interaction === "hover") {
+        fireEvent.mouseMove(notice);
+        act(() => vi.advanceTimersByTime(5999));
+        expect(screen.getByRole("button", { name: "撤销" })).toBeTruthy();
+        act(() => vi.advanceTimersByTime(1));
+      } else {
+        fireEvent.blur(window);
+      }
+
+      await act(async () => vi.advanceTimersByTimeAsync(1000));
+      expect(screen.queryByText("已关闭「写作」的整类自动开启。")).toBeNull();
+      expect(agents.undoCategorySync).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("removes a tool after confirmation", async () => {

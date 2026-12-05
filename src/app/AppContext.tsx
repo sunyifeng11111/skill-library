@@ -152,7 +152,7 @@ export function AppProvider({
   snapshotRef.current = snapshot;
   const [reorderer] = React.useState(() => new SnapshotReorderer());
   const readyCalledRef = React.useRef(false);
-  const lastToastIdRef = React.useRef<string | null>(null);
+  const activeToastRef = React.useRef<{ id: string; timer: number } | null>(null);
   const pickingFoldersRef = React.useRef(false);
   const startupAppCheckStartedRef = React.useRef(false);
 
@@ -164,11 +164,25 @@ export function AppProvider({
   }, []);
 
   const clearNotices = React.useCallback(() => {
-    if (lastToastIdRef.current) {
-      toastManager.close(lastToastIdRef.current);
-      lastToastIdRef.current = null;
-    }
+    const toast = activeToastRef.current;
+    if (!toast) return;
+    activeToastRef.current = null;
+    window.clearTimeout(toast.timer);
+    toastManager.close(toast.id);
   }, []);
+
+  React.useEffect(() => {
+    const onVisibilityChange = () => {
+      if (document.hidden) clearNotices();
+    };
+    window.addEventListener("blur", clearNotices);
+    document.addEventListener("visibilitychange", onVisibilityChange);
+    return () => {
+      window.removeEventListener("blur", clearNotices);
+      document.removeEventListener("visibilitychange", onVisibilityChange);
+      clearNotices();
+    };
+  }, [clearNotices]);
 
   const notify = React.useCallback(
     (notice: AppNotice) => {
@@ -177,22 +191,27 @@ export function AppProvider({
       const id = toastManager.add({
         title: notice.text,
         type: notice.error ? "error" : "success",
-        timeout,
+        // Base UI pauses its timer on hover and focus changes. App notices expire on a fixed schedule.
+        timeout: 0,
+        onClose: () => {
+          const toast = activeToastRef.current;
+          if (toast?.id === id) {
+            activeToastRef.current = null;
+            window.clearTimeout(toast.timer);
+          }
+        },
         actionProps: notice.action
           ? {
               children: notice.action.label,
               onClick: () => {
-                const run = notice.action?.run;
-                if (lastToastIdRef.current === id) {
-                  toastManager.close(id);
-                  lastToastIdRef.current = null;
-                }
-                void Promise.resolve(run?.()).catch(() => {});
+                if (activeToastRef.current?.id !== id) return;
+                clearNotices();
+                void Promise.resolve(notice.action?.run()).catch(() => {});
               },
             }
           : undefined,
       });
-      lastToastIdRef.current = id;
+      activeToastRef.current = { id, timer: window.setTimeout(clearNotices, timeout) };
     },
     [clearNotices],
   );
