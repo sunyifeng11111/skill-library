@@ -2,7 +2,7 @@ import type { CategoryTarget, Skill } from "@/shared/library";
 import type { Preferences } from "@/features/settings/gateway";
 
 export type LibraryPageKind =
-  | { kind: "all" }
+  | { kind: "all"; initialQuery?: string }
   | { kind: "uncategorized" }
   | { kind: "category"; id: string };
 

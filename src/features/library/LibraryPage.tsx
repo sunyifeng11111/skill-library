@@ -19,6 +19,7 @@ import { destinationFromLibraryPage, type LibraryPageKind } from "@/app/types";
 import { AgentMark } from "@/components/AgentMark";
 import { renderEmojiSafeText } from "@/components/EmojiSafeText";
 import { PageToolbar, useScrolled } from "@/components/PageToolbar";
+import { SkillSearchField } from "@/components/SkillSearchField";
 import { SkillViewModeControl } from "@/components/SkillViewModeControl";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -33,12 +34,6 @@ import {
 } from "@/components/ui/empty";
 import { Frame, FramePanel } from "@/components/ui/frame";
 import {
-  InputGroup,
-  InputGroupAddon,
-  InputGroupInput,
-} from "@/components/ui/input-group";
-import { Kbd } from "@/components/ui/kbd";
-import {
   Menu,
   MenuItem,
   MenuPopup,
@@ -50,6 +45,7 @@ import { assignmentReason } from "@/features/agents/presentation";
 import { cn } from "@/lib/utils";
 import { tr } from "@/shared/language";
 import type { Agent, AgentAssignment, Skill } from "@/shared/library";
+import { skillSearchMatcher } from "@/shared/skill-search";
 import { skillMonogram } from "@/shared/view-mode";
 import { CategoryEmptyState } from "./CategoryEmptyState";
 
@@ -68,7 +64,6 @@ export function LibraryPage({ page }: { page: LibraryPageKind }): React.ReactEle
     openUnloadSkills,
     openLocalFoldersPicker,
     openOnlineImport,
-    searchTrigger,
   } = useApp();
 
   const [query, setQuery] = React.useState("");
@@ -80,26 +75,20 @@ export function LibraryPage({ page }: { page: LibraryPageKind }): React.ReactEle
     y: number;
   } | null>(null);
   const searchRef = React.useRef<HTMLInputElement>(null);
+  const selectResultsId = React.useId();
   const lastSelectedIdRef = React.useRef<string | null>(null);
   const shiftCheckboxRef = React.useRef(false);
 
   const pageKey = page.kind === "category" ? `category:${page.id}` : page.kind;
-  const { scrolled, scrollRef, onScroll, scrollStyle } = useScrolled(pageKey);
+  const { scrolled, scrollRef, onScroll, scrollStyle } = useScrolled(pageKey, query.trim());
+  const initialQuery = page.kind === "all" ? page.initialQuery ?? "" : "";
   React.useEffect(() => {
-    setQuery("");
+    setQuery(initialQuery);
+    if (initialQuery) searchRef.current?.focus();
     setSelected(new Set());
     setContextMenu(null);
     lastSelectedIdRef.current = null;
-  }, [pageKey]);
-
-  const lastSearchTriggerRef = React.useRef(searchTrigger);
-  React.useEffect(() => {
-    if (searchTrigger !== lastSearchTriggerRef.current) {
-      lastSearchTriggerRef.current = searchTrigger;
-      searchRef.current?.focus();
-      searchRef.current?.select();
-    }
-  }, [searchTrigger]);
+  }, [pageKey, initialQuery]);
 
   const inPage = React.useMemo(() => {
     if (!snapshot) return [];
@@ -113,9 +102,19 @@ export function LibraryPage({ page }: { page: LibraryPageKind }): React.ReactEle
     }
   }, [snapshot, page]);
 
-  // Prune removed skills from selection
-  React.useEffect(() => {
-    const live = new Set(inPage.map((s) => s.id));
+  const trimmedQuery = query.trim();
+  const matchesQuery = React.useMemo(() => skillSearchMatcher(trimmedQuery), [trimmedQuery]);
+  const visible = React.useMemo(() => {
+    const matches = inPage.filter(matchesQuery);
+    if (sortByName) {
+      matches.sort((a, b) => a.name.localeCompare(b.name, document.documentElement.lang));
+    }
+    return matches;
+  }, [inPage, matchesQuery, sortByName]);
+
+  // Bulk operations apply only to the current results.
+  React.useLayoutEffect(() => {
+    const live = new Set(visible.map((s) => s.id));
     setSelected((prev) => {
       let changed = false;
       const next = new Set<string>();
@@ -128,20 +127,7 @@ export function LibraryPage({ page }: { page: LibraryPageKind }): React.ReactEle
     if (lastSelectedIdRef.current && !live.has(lastSelectedIdRef.current)) {
       lastSelectedIdRef.current = null;
     }
-  }, [inPage]);
-
-  const trimmedQuery = query.trim().toLocaleLowerCase();
-  const visible = React.useMemo(() => {
-    const matches = inPage.filter(
-      (skill) =>
-        skill.name.toLocaleLowerCase().includes(trimmedQuery) ||
-        skill.description.toLocaleLowerCase().includes(trimmedQuery),
-    );
-    if (sortByName) {
-      matches.sort((a, b) => a.name.localeCompare(b.name, document.documentElement.lang));
-    }
-    return matches;
-  }, [inPage, trimmedQuery, sortByName]);
+  }, [visible]);
 
   const visibleRef = React.useRef(visible);
   visibleRef.current = visible;
@@ -156,7 +142,7 @@ export function LibraryPage({ page }: { page: LibraryPageKind }): React.ReactEle
 
   React.useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
-      if (activeDialogRef.current || settingsOpenRef.current) return;
+      if (event.isComposing || activeDialogRef.current || settingsOpenRef.current) return;
 
       if (event.key === "Escape") {
         if (document.querySelector('[data-slot="menu-popup"][data-open]')) return;
@@ -254,13 +240,16 @@ export function LibraryPage({ page }: { page: LibraryPageKind }): React.ReactEle
     enabledBySkill.set(assignment.skillId, list);
   }
 
+  const otherMatchCount = trimmedQuery && page.kind !== "all" && !visible.length
+    ? snapshot.skills.filter(matchesQuery).length
+    : 0;
+
   const isSelecting = selected.size > 0;
   const visibleSelectedCount = visible.filter((s) => selected.has(s.id)).length;
   const allVisibleSelected = visible.length > 0 && visibleSelectedCount === visible.length;
   const showCategoryPill = page.kind === "all" && snapshot.categories.length > 0;
 
   const isFirstEmpty = snapshot.skills.length === 0 && page.kind === "all" && !trimmedQuery;
-  const shortcutLabel = /mac/i.test(navigator.platform) ? "⌘F" : "Ctrl+F";
 
   const clearSelection = () => {
     setSelected(new Set());
@@ -528,7 +517,7 @@ export function LibraryPage({ page }: { page: LibraryPageKind }): React.ReactEle
         </div>
 
         <button
-          className="flex min-w-0 flex-1 cursor-pointer flex-col gap-0.5 text-left outline-none focus-visible:underline"
+          className="flex min-w-0 flex-1 cursor-pointer flex-col gap-0.5 rounded-sm text-left outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-background"
           type="button"
           onClick={(e) => handleItemClick(skill, e)}
         >
@@ -582,7 +571,7 @@ export function LibraryPage({ page }: { page: LibraryPageKind }): React.ReactEle
       >
         <div className="flex items-start justify-between gap-2">
           <button
-            className="flex min-w-0 flex-1 cursor-pointer flex-col gap-1.5 text-left outline-none focus-visible:underline"
+            className="flex min-w-0 flex-1 cursor-pointer flex-col gap-1.5 rounded-sm text-left outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-background"
             type="button"
             onClick={(e) => handleItemClick(skill, e)}
           >
@@ -642,23 +631,12 @@ export function LibraryPage({ page }: { page: LibraryPageKind }): React.ReactEle
       <PageToolbar
         actions={
           <>
-            <InputGroup className="w-40 sm:w-52 lg:w-64">
-              <InputGroupAddon>
-                <SearchIcon />
-              </InputGroupAddon>
-              <InputGroupInput
-                ref={searchRef}
-                aria-label={tr("搜索名称或用途", "Search names or descriptions")}
-                placeholder={tr("搜索 Skill", "Search skills")}
-                size="sm"
-                type="search"
-                value={query}
-                onChange={(e) => setQuery(e.target.value)}
-              />
-              <InputGroupAddon align="inline-end">
-                <Kbd aria-hidden="true">{shortcutLabel}</Kbd>
-              </InputGroupAddon>
-            </InputGroup>
+            <SkillSearchField
+              className="w-40 sm:w-52 lg:w-64"
+              inputRef={searchRef}
+              value={query}
+              onChange={setQuery}
+            />
 
             <Menu>
               <MenuTrigger
@@ -707,7 +685,7 @@ export function LibraryPage({ page }: { page: LibraryPageKind }): React.ReactEle
           <header className="flex flex-wrap items-start justify-between gap-3">
             <div className="min-w-0 flex-1">
               <h1 className="break-words font-semibold text-2xl tracking-tight">{heading}</h1>
-              <p className="mt-1 text-muted-foreground text-xs">{summaryText}</p>
+              <p aria-live="polite" className="mt-1 text-muted-foreground text-xs">{summaryText}</p>
             </div>
             {activeCategory && (
               <div className="flex shrink-0 items-center gap-2">
@@ -736,7 +714,22 @@ export function LibraryPage({ page }: { page: LibraryPageKind }): React.ReactEle
                 {sortByName ? tr("按名称", "By name") : tr("默认顺序", "Default order")}
               </Button>
 
-              <SkillViewModeControl value={viewMode} onChange={updateViewMode} />
+              <div className="flex items-center gap-2">
+                {trimmedQuery && visible.length > 0 && (
+                  <div className="flex items-center gap-2 px-1">
+                    <Checkbox
+                      checked={allVisibleSelected}
+                      id={selectResultsId}
+                      indeterminate={visibleSelectedCount > 0 && !allVisibleSelected}
+                      onCheckedChange={toggleAllVisible}
+                    />
+                    <label className="cursor-pointer text-xs" htmlFor={selectResultsId}>
+                      {tr("选择全部结果", "Select all results")}
+                    </label>
+                  </div>
+                )}
+                <SkillViewModeControl value={viewMode} onChange={updateViewMode} />
+              </div>
             </div>
           )}
 
@@ -762,7 +755,9 @@ export function LibraryPage({ page }: { page: LibraryPageKind }): React.ReactEle
                   </EmptyTitle>
                   <EmptyDescription>
                     {trimmedQuery
-                      ? tr("试试其他关键词，或清空搜索查看全部。", "Try another keyword or clear your search.")
+                      ? otherMatchCount > 0
+                        ? tr("其他分类中有匹配的 Skill。", "Other categories contain matching skills.")
+                        : tr("试试其他关键词，或清空搜索查看全部。", "Try another keyword or clear your search.")
                       : tr(
                           "自动扫描本机已安装的 Claude Code、Cursor、Codex 等 AI 工具目录，一次收拢到 Skill 库，各工具继续无缝使用。",
                           "Scan Claude Code, Cursor, Codex, and other local AI tool folders to manage all your skills from one library.",
@@ -770,7 +765,14 @@ export function LibraryPage({ page }: { page: LibraryPageKind }): React.ReactEle
                   </EmptyDescription>
                 </EmptyHeader>
                 <EmptyContent>
-                  {trimmedQuery ? (
+                  {otherMatchCount > 0 ? (
+                    <Button
+                      variant="outline"
+                      onClick={() => setPage({ kind: "all", initialQuery: query })}
+                    >
+                      {tr(`在全部 Skill 中查看 ${otherMatchCount} 项结果`, `View ${otherMatchCount} in All skills`)}
+                    </Button>
+                  ) : trimmedQuery ? (
                     <Button
                       variant="outline"
                       onClick={() => {

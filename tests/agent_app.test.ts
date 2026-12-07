@@ -759,6 +759,18 @@ describe("agent management (React + coss ui)", () => {
     expect(screen.queryByText(/发现 .* 个未收进 Skill 库的 Skill/)).toBeNull();
     expect(screen.queryByText("local-refactor")).toBeNull();
 
+    const search = screen.getByRole<HTMLInputElement>("searchbox");
+    fireEvent.keyDown(document, { key: "f", metaKey: true });
+    expect(document.activeElement).toBe(search);
+    fireEvent.change(search, { target: { value: "模块 REFACTOR" } });
+    expect(screen.getByText("local-refactor")).toBeTruthy();
+    expect(screen.queryByText("Writing Outline")).toBeNull();
+    fireEvent.change(search, { target: { value: "结构 outline" } });
+    expect(screen.getByText("Writing Outline")).toBeTruthy();
+    expect(screen.queryByText("local-refactor")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "清空搜索" }));
+    expect(document.activeElement).toBe(search);
+
     // Local filter pill filters down to the unmanaged group and auto-expands it
     const filterGroup = screen.getByRole("group", { name: "按分类筛选" });
     fireEvent.click(within(filterGroup).getByRole("button", { name: /仅在本工具/ }));

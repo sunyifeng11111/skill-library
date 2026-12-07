@@ -6,7 +6,6 @@ import {
   FolderOpenIcon,
   MoreHorizontalIcon,
   RefreshCwIcon,
-  SearchIcon,
   Trash2Icon,
 } from "lucide-react";
 import * as React from "react";
@@ -16,6 +15,7 @@ import { AgentMark } from "@/components/AgentMark";
 import { CategoryPicker, validateCategoryTarget } from "@/components/CategoryPicker";
 import { renderEmojiSafeText } from "@/components/EmojiSafeText";
 import { PageToolbar, useScrolled } from "@/components/PageToolbar";
+import { SkillSearchField } from "@/components/SkillSearchField";
 import { SkillViewModeControl } from "@/components/SkillViewModeControl";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
@@ -37,12 +37,6 @@ import {
   EmptyTitle,
 } from "@/components/ui/empty";
 import { Frame, FramePanel } from "@/components/ui/frame";
-import {
-  InputGroup,
-  InputGroupAddon,
-  InputGroupInput,
-} from "@/components/ui/input-group";
-import { Kbd } from "@/components/ui/kbd";
 import { Menu, MenuItem, MenuPopup, MenuSeparator, MenuTrigger } from "@/components/ui/menu";
 import { Switch } from "@/components/ui/switch";
 import { cn } from "@/lib/utils";
@@ -59,6 +53,7 @@ import type {
   Skill,
   SyncOutcome,
 } from "@/shared/library";
+import { skillSearchMatcher } from "@/shared/skill-search";
 import { errorText } from "@/shared/ui";
 import { skillMonogram } from "@/shared/view-mode";
 import { AgentDirectoryField, type AgentDirectoryState } from "./AgentDirectoryField";
@@ -92,7 +87,6 @@ export function AgentPage({ agentId }: { agentId: string }): React.ReactElement 
     scanningAgentIds,
     ensureAgentInventoryLoaded,
     refreshAgentInventory,
-    searchTrigger,
   } = useApp();
 
   const gateway = desktop.agents;
@@ -124,16 +118,7 @@ export function AgentPage({ agentId }: { agentId: string }): React.ReactElement 
   const [editDirError, setEditDirError] = React.useState<string | null>(null);
 
   const searchRef = React.useRef<HTMLInputElement>(null);
-  const { scrolled, scrollRef, onScroll, scrollStyle } = useScrolled(agentId);
-
-  const lastSearchTriggerRef = React.useRef(searchTrigger);
-  React.useEffect(() => {
-    if (searchTrigger !== lastSearchTriggerRef.current) {
-      lastSearchTriggerRef.current = searchTrigger;
-      searchRef.current?.focus();
-      searchRef.current?.select();
-    }
-  }, [searchTrigger]);
+  const { scrolled, scrollRef, onScroll, scrollStyle } = useScrolled(agentId, query.trim());
 
   React.useEffect(() => {
     setQuery("");
@@ -267,20 +252,10 @@ export function AgentPage({ agentId }: { agentId: string }): React.ReactElement 
 
   const enabledTotal = snapshot.skills.filter((s) => Boolean(assignments.get(s.id)?.path)).length;
 
-  const trimmedQuery = query.trim().toLocaleLowerCase();
-  const searchMatches = snapshot.skills.filter(
-    (s) =>
-      s.name.toLocaleLowerCase().includes(trimmedQuery) ||
-      s.description.toLocaleLowerCase().includes(trimmedQuery),
-  );
-
-  const unmanagedSearchMatches = trimmedQuery
-    ? allUnmanagedRows.filter(
-        (row) =>
-          row.name.toLocaleLowerCase().includes(trimmedQuery) ||
-          (row.description ?? "").toLocaleLowerCase().includes(trimmedQuery),
-      )
-    : [];
+  const trimmedQuery = query.trim();
+  const matchesQuery = skillSearchMatcher(trimmedQuery);
+  const searchMatches = trimmedQuery ? snapshot.skills.filter(matchesQuery) : [];
+  const unmanagedSearchMatches = trimmedQuery ? allUnmanagedRows.filter(matchesQuery) : [];
 
   const emptyCustomGroups = customGroups.filter((g) => g.skills.length === 0 && !g.syncing);
   const activeGroups: CategoryGroup[] = [
@@ -351,7 +326,6 @@ export function AgentPage({ agentId }: { agentId: string }): React.ReactElement 
     visibleExpandableKeys.every((key) => expandedGroups.has(key));
   const isLocalOpen = expandedGroups.has("__local__");
 
-  const shortcutLabel = /mac/i.test(navigator.platform) ? "⌘F" : "Ctrl+F";
 
   async function mutate(action: () => Promise<void>) {
     if (busy) return;
@@ -973,23 +947,12 @@ export function AgentPage({ agentId }: { agentId: string }): React.ReactElement 
       {/* Toolbar */}
       <PageToolbar
         actions={
-          <InputGroup className="w-44 sm:w-56 lg:w-64">
-            <InputGroupAddon>
-              <SearchIcon />
-            </InputGroupAddon>
-            <InputGroupInput
-              ref={searchRef}
-              aria-label={tr("搜索名称或用途", "Search names or descriptions")}
-              placeholder={tr("搜索 Skill", "Search skills")}
-              size="sm"
-              type="search"
-              value={query}
-              onChange={(e) => setQuery(e.target.value)}
-            />
-            <InputGroupAddon align="inline-end">
-              <Kbd aria-hidden="true">{shortcutLabel}</Kbd>
-            </InputGroupAddon>
-          </InputGroup>
+          <SkillSearchField
+            className="w-44 sm:w-56 lg:w-64"
+            inputRef={searchRef}
+            value={query}
+            onChange={setQuery}
+          />
         }
         breadcrumb={tr(`我的工具 ／ ${agent.name}`, `My tools / ${agent.name}`)}
         scrolled={scrolled}
@@ -1140,25 +1103,13 @@ export function AgentPage({ agentId }: { agentId: string }): React.ReactElement 
           {trimmedQuery ? (
             <div className="flex flex-col gap-3">
               <div className="flex flex-wrap items-center justify-between gap-2">
-                <h2 className="font-medium text-muted-foreground text-sm">
+                <h2 aria-live="polite" className="font-medium text-muted-foreground text-sm">
                   {tr(
                     `匹配的 Skill · ${totalSearchMatches}`,
                     `Matching skills · ${totalSearchMatches}`,
                   )}
                 </h2>
-                <div className="flex items-center gap-2">
-                  <SkillViewModeControl value={skillViewMode} onChange={setSkillViewMode} />
-                  <Button
-                    size="sm"
-                    variant="ghost"
-                    onClick={() => {
-                      setQuery("");
-                      searchRef.current?.focus();
-                    }}
-                  >
-                    {tr("清空搜索", "Clear search")}
-                  </Button>
-                </div>
+                <SkillViewModeControl value={skillViewMode} onChange={setSkillViewMode} />
               </div>
               {totalSearchMatches === 0 ? (
                 <p className="py-12 text-center text-muted-foreground text-sm">

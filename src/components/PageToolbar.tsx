@@ -34,7 +34,7 @@ const TOOLBAR_BLUR_MASK_STYLE: React.CSSProperties = {
   maskImage: "linear-gradient(to bottom, #000 0%, #000 calc(100% - 20px), transparent 100%)",
 };
 
-export function useScrolled(resetKey?: string): {
+export function useScrolled(resetKey?: string, searchQuery?: string): {
   scrolled: boolean;
   scrollRef: React.RefObject<HTMLDivElement | null>;
   onScroll: React.UIEventHandler<HTMLDivElement>;
@@ -48,7 +48,7 @@ export function useScrolled(resetKey?: string): {
       scrollRef.current.scrollTop = 0;
     }
     setScrolled(false);
-  }, [resetKey]);
+  }, [resetKey, searchQuery]);
 
   const onScroll = React.useCallback<React.UIEventHandler<HTMLDivElement>>((event) => {
     const next = event.currentTarget.scrollTop > 0;

@@ -174,6 +174,65 @@ describe("desktop application entry (React + coss ui)", () => {
     expect(screen.queryByText("Writing Outline")).toBeNull();
   });
 
+  it("carries a multi-word search from an empty category result into All skills", async () => {
+    const root = document.createElement("div");
+    document.body.append(root);
+    stop = await startApp(root, createGateway({
+      categories: [{ id: "writing", name: "写作" }],
+      skills: [
+        { ...first, id: "outline", categoryId: "writing", source: null },
+        { ...second, id: "polish", categoryId: null, source: null },
+      ],
+    }));
+
+    fireEvent.click(screen.getByRole("button", { name: "写作" }));
+    const search = screen.getByRole<HTMLInputElement>("searchbox");
+    const query = "段落  ＰＯＬＩＳＨ";
+    fireEvent.change(search, { target: { value: query } });
+    fireEvent.click(screen.getByRole("button", { name: "在全部 Skill 中查看 1 项结果" }));
+    expect(screen.getByRole("heading", { name: "全部 Skill" })).toBeTruthy();
+    expect(search.value).toBe(query);
+    expect(document.activeElement).toBe(search);
+    expect(screen.getByText(second.name)).toBeTruthy();
+    expect(screen.queryByText(first.name)).toBeNull();
+
+    fireEvent.click(screen.getByRole("button", { name: "清空搜索" }));
+    expect(search.value).toBe("");
+    expect(document.activeElement).toBe(search);
+    expect(screen.getByText(first.name)).toBeTruthy();
+  });
+
+  it("moves only visible selections after narrowing a search", async () => {
+    const snapshot = {
+      categories: [{ id: "writing", name: "写作" }],
+      skills: [
+        { ...first, id: "outline", categoryId: "writing", source: null },
+        { ...second, id: "polish", categoryId: "writing", source: null },
+      ],
+    };
+    const moveSkills = vi.fn().mockResolvedValue({ library: snapshot, moved: 1, undo: null });
+    const root = document.createElement("div");
+    document.body.append(root);
+    stop = await startApp(root, createGateway(snapshot, {}, { moveSkills }));
+    const search = screen.getByRole<HTMLInputElement>("searchbox");
+    fireEvent.change(search, { target: { value: "的" } });
+    fireEvent.click(screen.getByText("选择全部结果"));
+    expect(screen.getByText("已选 1 项")).toBeTruthy();
+
+    fireEvent.keyDown(search, { key: "Escape" });
+    expect(search.value).toBe("");
+    expect(screen.getByText("已选 1 项")).toBeTruthy();
+    fireEvent.click(within(screen.getByRole("toolbar", { name: "批量操作" })).getByText("全选"));
+    expect(screen.getByText("已选 2 项")).toBeTruthy();
+    fireEvent.change(search, { target: { value: "段落 polish" } });
+    const dock = screen.getByRole("toolbar", { name: "批量操作" });
+    expect(within(dock).getByText("已选 1 项")).toBeTruthy();
+    fireEvent.click(within(dock).getByRole("button", { name: "移至分类" }));
+    const dialog = await screen.findByRole("dialog");
+    fireEvent.click(within(dialog).getByRole("button", { name: "移至分类" }));
+    await waitFor(() => expect(moveSkills).toHaveBeenCalledWith(["polish"], { kind: "uncategorized" }));
+  });
+
   it("creates a category, moves selected skills, undoes move, and shows skill details", async () => {
     const createCategory = vi.fn().mockResolvedValue({
       categories: [{ id: "coding", name: "编程" }],
