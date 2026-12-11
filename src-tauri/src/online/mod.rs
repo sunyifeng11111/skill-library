@@ -358,6 +358,11 @@ fn unpack(
     {
         cancellation.check()?;
         let mut entry = entry.map_err(temporary_error)?;
+        let kind = entry.header().entry_type();
+        // Git stores the commit ID in a global PAX header when archiving a commit.
+        if kind.is_pax_global_extensions() {
+            continue;
+        }
         let path = entry.path().map_err(temporary_error)?;
         if !path
             .components()
@@ -366,7 +371,6 @@ fn unpack(
             return Err(LibraryError::new("仓库包含无法导入的文件路径。"));
         }
         let target = root.join(path);
-        let kind = entry.header().entry_type();
         if kind.is_dir() {
             fs::create_dir(&target).map_err(|err| archive_error(root, &target, err))?;
         } else if kind.is_file() {

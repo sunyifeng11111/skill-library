@@ -87,6 +87,44 @@ fn previews_a_repository_at_the_root_of_a_self_hosted_git_server() {
 }
 
 #[test]
+fn imports_a_root_skill_with_git_archive_metadata() {
+    let fixture = Fixture::new();
+    let work = fixture.temp.path().join("work");
+    fs::write(
+        work.join("SKILL.md"),
+        "---\nname: root-skill\ndescription: Synthetic root skill\n---\n",
+    )
+    .unwrap();
+    fs::write(work.join("pax_global_header"), "tracked file\n").unwrap();
+    git(&work, &["add", "."]);
+    git(&work, &["commit", "-m", "Add root skill"]);
+    git(&work, &["push", "../synthetic-pack.git", "main"]);
+
+    let library = Library::open(fixture.temp.path().join("library")).unwrap();
+    let request = SourceRequest::parse(REPOSITORY).unwrap();
+    let cancellation = SourceCancellation::default();
+    let downloaded = fixture
+        .source()
+        .download(&request, &cancellation, |_| {})
+        .unwrap();
+    let proposal = downloaded.propose(&library, &cancellation).unwrap();
+    assert!(proposal.problems.is_empty(), "{:?}", proposal.problems);
+    assert_eq!(proposal.members.len(), 1);
+    let member = &proposal.members[0];
+    assert_eq!(member.member.name, "root-skill");
+    assert_eq!(member.source.member_path, ".");
+
+    let result = library
+        .commit_import(vec![member.selection()], CategoryTarget::Uncategorized)
+        .unwrap();
+    let installed = library.managed_path(result.added[0]).unwrap();
+    assert_eq!(
+        fs::read_to_string(installed.join("pax_global_header")).unwrap(),
+        "tracked file\n"
+    );
+}
+
+#[test]
 fn installs_only_selected_members_with_reopenable_provenance() {
     let fixture = Fixture::new();
     let root = fixture.temp.path().join("library");
