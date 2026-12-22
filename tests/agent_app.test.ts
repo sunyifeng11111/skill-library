@@ -179,14 +179,13 @@ describe("agent management (React + coss ui)", () => {
     fireEvent.click(screen.getByRole("button", { name: "Claude Code" }));
     expect(await screen.findByRole("heading", { name: "Claude Code" })).toBeTruthy();
 
-    // Category groups are collapsed by default; expand "写作" before toggling individual skills
-    expect(
-      screen.queryByRole("switch", { name: "在 Claude Code 中启用 Writing Outline" }),
-    ).toBeNull();
+    expect(screen.queryByRole("button", { name: "当前配置" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "全部分类" })).toBeNull();
+    expect(screen.queryByRole("switch", { name: "在 Claude Code 中启用 Writing Outline" })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: /写作.*0 \/ 1 已启用/ }));
     const categorySwitch = await screen.findByRole("switch", {
       name: "整类自动开启「写作」",
     });
-    fireEvent.click(screen.getByRole("button", { name: /写作.*0 \/ 1 已启用/ }));
 
     const skillSwitch = await screen.findByRole("switch", {
       name: "在 Claude Code 中启用 Writing Outline",
@@ -221,6 +220,7 @@ describe("agent management (React + coss ui)", () => {
     document.body.append(root);
     stop = await startApp(root, createDesktop(initial, agents));
     fireEvent.click(screen.getByRole("button", { name: "Claude Code" }));
+    fireEvent.click(await screen.findByRole("button", { name: /写作.*0 \/ 1 已启用/ }));
     const categorySwitch = await screen.findByRole("switch", { name: "整类自动开启「写作」" });
 
     vi.useFakeTimers();
@@ -248,6 +248,142 @@ describe("agent management (React + coss ui)", () => {
     }
   });
 
+  it("keeps a disabled category in place until Escape, then moves it to Other categories", async () => {
+    const initial = baseSnapshot();
+    initial.assignments = [{
+      agentId: "claude", skillId: "outline", direct: true, viaCategory: false,
+      excluded: false, path: "/managed/outline",
+    }];
+    const agents = createAgentGateway({ setSkill: vi.fn().mockResolvedValue(baseSnapshot()) });
+    const root = document.createElement("div");
+    document.body.append(root);
+    stop = await startApp(root, createDesktop(initial, agents));
+    fireEvent.click(screen.getByRole("button", { name: "Claude Code" }));
+
+    const card = await screen.findByRole("button", { name: /写作.*Writing Outline/ });
+    fireEvent.mouseEnter(card);
+    expect(screen.queryByRole("dialog")).toBeNull();
+    fireEvent.click(card);
+    const panel = await screen.findByRole("dialog", { name: "写作" });
+    fireEvent.click(within(panel).getByRole("switch", { name: /停用 Writing Outline/ }));
+    expect(await within(panel).findByRole("switch", { name: /启用 Writing Outline/ })).toBeTruthy();
+    expect(within(card).getByText("未启用")).toBeTruthy();
+    expect(screen.queryByRole("heading", { name: /其他分类/ })).toBeNull();
+    expect(screen.queryByText(/进入时已启用|已保留卡片位置/)).toBeNull();
+    fireEvent.keyDown(panel, { key: "Escape" });
+    await waitFor(() => expect(screen.queryByRole("dialog", { name: "写作" })).toBeNull());
+    expect(screen.queryByText("Writing Outline")).toBeNull();
+    const other = await screen.findByRole("heading", { name: /其他分类/ });
+    expect(within(other.closest("section")!).getByRole("button", { name: /写作.*未启用/ })).toBeTruthy();
+    const filter = screen.getByRole("switch", { name: "仅看已启用" });
+    fireEvent.click(filter);
+    expect(screen.queryByRole("button", { name: /写作.*未启用/ })).toBeNull();
+    fireEvent.click(filter);
+    expect(screen.getByRole("button", { name: /写作.*未启用/ })).toBeTruthy();
+  });
+
+  it("defers regrouping while moving between popovers and restores library order on close", async () => {
+    const initial = baseSnapshot();
+    initial.categories.push({ id: "design", name: "设计" });
+    initial.skills.push({ ...initial.skills[0], id: "design-1", name: "Design", categoryId: "design" });
+    const enabled = (skillId: string) => ({
+      agentId: "claude", skillId, direct: true, viaCategory: false,
+      excluded: false, path: "/managed/" + skillId,
+    });
+    initial.assignments = [enabled("design-1")];
+    const agents = createAgentGateway({
+      setSkill: vi.fn().mockResolvedValue({
+        ...initial, assignments: [enabled("design-1"), enabled("outline")],
+      }),
+    });
+    const root = document.createElement("div");
+    document.body.append(root);
+    stop = await startApp(root, createDesktop(initial, agents));
+    fireEvent.click(screen.getByRole("button", { name: "Claude Code" }));
+    const other = await screen.findByRole("heading", { name: /其他分类/ });
+    const card = within(other.closest("section")!).getByRole("button", { name: /写作/ });
+    fireEvent.click(card);
+    fireEvent.click(await screen.findByRole("switch", { name: /启用 Writing Outline/ }));
+    expect(await within(card).findByText("Writing Outline")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: /设计.*Design/ }));
+    const panel = await screen.findByRole("dialog", { name: "设计" });
+    expect(other.closest("section")!.contains(card)).toBe(true);
+    expect(card.isConnected).toBe(true);
+    fireEvent.click(within(panel).getByRole("button", { name: "关闭" }));
+    await waitFor(() => expect(screen.queryByRole("heading", { name: /其他分类/ })).toBeNull());
+    const heading = screen.getByRole("heading", { name: /已启用.*2/ });
+    const cards = within(heading.closest("section")!).getAllByRole("button");
+    expect(cards.map((item) => item.dataset.categoryCard)).toEqual(["writing", "design"]);
+  });
+
+  it("uses a single category card for two direct skills, then switches to dots without moving it", async () => {
+    const initial = baseSnapshot();
+    const outline = initial.skills[0];
+    initial.skills.push(
+      { ...outline, id: "edit", name: "Edit draft" },
+      { ...outline, id: "publish", name: "Publish draft" },
+    );
+    const all = initial.skills.map((skill) => ({
+      agentId: "claude",
+      skillId: skill.id,
+      direct: true,
+      viaCategory: false,
+      excluded: false,
+      path: "/managed/" + skill.id,
+    }));
+    initial.assignments = all.slice(0, 2);
+    const agents = createAgentGateway({
+      setSkill: vi.fn().mockResolvedValue({ ...initial, assignments: all }),
+    });
+    const root = document.createElement("div");
+    document.body.append(root);
+    stop = await startApp(root, createDesktop(initial, agents));
+    fireEvent.click(screen.getByRole("button", { name: "Claude Code" }));
+    const card = await screen.findByRole("button", { name: /写作.*Writing Outline.*Edit draft/ });
+    fireEvent.click(within(card).getByText("Edit draft"));
+    const panel = await screen.findByRole("dialog", { name: "写作" });
+    const second = within(panel).getByText("Edit draft").closest("li");
+    expect(second?.getAttribute("aria-current")).toBe("true");
+    fireEvent.click(within(panel).getByRole("switch", { name: /启用 Publish draft/ }));
+    await waitFor(() => expect(within(card).queryByText("Edit draft")).toBeNull());
+    expect(within(card).getByText("单独启用")).toBeTruthy();
+    expect(screen.getByRole("button", { name: /写作.*3 \/ 3 已启用/ })).toBe(card);
+    expect(agents.setCategorySync).not.toHaveBeenCalled();
+  });
+
+  it("shows sync exclusions without duplicating direct skills and scopes search to the open category", async () => {
+    const initial = baseSnapshot();
+    initial.agents![0].syncedCategories = ["writing"];
+    const outline = initial.skills[0];
+    initial.skills.push(...Array.from({ length: 5 }, (_, i) => ({
+      ...outline, id: "post-" + i, name: "Post " + i, description: "草稿",
+    })), { ...outline, id: "other", name: "Post 4 outside", categoryId: null });
+    initial.assignments = initial.skills.slice(0, 6).map((skill, i) => ({
+      agentId: "claude", skillId: skill.id, direct: i === 0, viaCategory: i !== 1,
+      excluded: i === 1, path: i === 1 ? null : "/managed/" + skill.id,
+    }));
+    const root = document.createElement("div");
+    document.body.append(root);
+    stop = await startApp(root, createDesktop(initial, createAgentGateway()));
+    fireEvent.click(screen.getByRole("button", { name: "Claude Code" }));
+
+    const category = await screen.findByRole("button", { name: /写作.*已排除 1 个.*5 \/ 6 已启用/ });
+    expect(screen.queryByText("Writing Outline")).toBeNull();
+    fireEvent.click(category);
+    const panel = await screen.findByRole("dialog", { name: "写作" });
+    expect(within(panel).getByText("已排除")).toBeTruthy();
+    fireEvent.change(within(panel).getByRole("searchbox"), { target: { value: "post 4" } });
+    expect(within(panel).getByText("Post 4")).toBeTruthy();
+    expect(within(panel).queryByText("Post 3")).toBeNull();
+    fireEvent.click(within(panel).getByRole("button", { name: "打开完整分类" }));
+    expect(screen.getByText("Post 4")).toBeTruthy();
+    expect(screen.queryByText("Post 3")).toBeNull();
+    expect(screen.queryByText("Post 4 outside")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "返回分类" }));
+    expect(screen.queryByText("Post 4")).toBeNull();
+    expect(screen.getByRole("button", { name: /写作.*已排除 1 个/ })).toBeTruthy();
+  });
+
   it("removes a tool after confirmation", async () => {
     const initial = baseSnapshot();
     const agents = createAgentGateway({
@@ -270,7 +406,7 @@ describe("agent management (React + coss ui)", () => {
     await waitFor(() => expect(screen.queryByRole("button", { name: "Claude Code" })).toBeNull());
   });
 
-  it("keeps skills stable in category groups, supports sticky Enabled-only filter, uncategorized sync, and row-click detail dialog", async () => {
+  it("highlights a direct skill, keeps disabled rows in the detail filter and syncs Uncategorized", async () => {
     const initial: LibrarySnapshot = {
       categories: [
         { id: "writing", name: "写作" },
@@ -359,29 +495,15 @@ describe("agent management (React + coss ui)", () => {
 
     fireEvent.click(screen.getByRole("button", { name: "Claude Code" }));
 
-    // By default all category groups are collapsed
-    expect(await screen.findByRole("heading", { name: "Claude Code" })).toBeTruthy();
-    expect(screen.queryByText("Writing Outline")).toBeNull();
-    expect(screen.queryByText("Apple Design")).toBeNull();
-    expect(screen.queryByText("Misc Helper")).toBeNull();
-
-    // Expand all and collapse all toggle
-    fireEvent.click(screen.getByRole("button", { name: "全部展开" }));
     expect(await screen.findByText("Writing Outline")).toBeTruthy();
-    expect(screen.getByText("Apple Design")).toBeTruthy();
-    expect(screen.getByText("Misc Helper")).toBeTruthy();
-    fireEvent.click(screen.getByRole("button", { name: "全部收起" }));
-    expect(screen.queryByText("Writing Outline")).toBeNull();
     expect(screen.queryByText("Apple Design")).toBeNull();
     expect(screen.queryByText("Misc Helper")).toBeNull();
 
-    // Expand a single category group and open detail dialog on title click without toggling switch
-    fireEvent.click(screen.getByRole("button", { name: /设计.*0 \/ 1 已启用/ }));
-    fireEvent.click(await screen.findByText("Apple Design"));
-    const detailDialog = await screen.findByRole("dialog");
-    expect(within(detailDialog).getByText("界面走查")).toBeTruthy();
-    expect(agents.setSkill).not.toHaveBeenCalled();
-    fireEvent.click(within(detailDialog).getByRole("button", { name: "关闭" }));
+    fireEvent.click(screen.getByText("Writing Outline"));
+    const popover = await screen.findByRole("dialog", { name: "写作" });
+    const selected = within(popover).getByText("Writing Outline").closest("li");
+    expect(selected?.getAttribute("aria-current")).toBe("true");
+    fireEvent.click(within(popover).getByRole("button", { name: "打开完整分类" }));
 
     // Turn on "仅看已启用": auto-expands matching groups, hides disabled items, keeps enabled item
     fireEvent.click(screen.getByRole("button", { name: "仅看已启用" }));
@@ -399,11 +521,13 @@ describe("agent management (React + coss ui)", () => {
     expect(screen.getByText("Writing Outline")).toBeTruthy();
     expect(screen.getByText("已关闭")).toBeTruthy();
 
-    // Turn off "仅看已启用" and filter by category pill "未分类" (auto-expands target group)
-    fireEvent.click(screen.getByRole("button", { name: "仅看已启用" }));
-    const filterGroup = screen.getByRole("group", { name: "按分类筛选" });
-    fireEvent.click(within(filterGroup).getByRole("button", { name: /未分类/ }));
-    expect(await screen.findByText("Misc Helper")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "返回分类" }));
+    expect(screen.queryByText("Writing Outline")).toBeNull();
+    const filter = screen.getByRole("searchbox", { name: "搜索分类或 Skill" });
+    fireEvent.change(filter, { target: { value: "未分类" } });
+    expect(screen.queryByRole("button", { name: /设计.*已启用/ })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: /未分类.*0 \/ 1 已启用/ }));
+    expect(within(await screen.findByRole("dialog", { name: "未分类" })).getByText("Misc Helper")).toBeTruthy();
     expect(screen.queryByText("Apple Design")).toBeNull();
 
     // Uncategorized supports auto-sync directly in its group header
@@ -605,13 +729,10 @@ describe("agent management (React + coss ui)", () => {
     fireEvent.click(screen.getByRole("button", { name: "Claude Code" }));
     expect(await screen.findByRole("heading", { name: "Claude Code" })).toBeTruthy();
 
-    // Defaults to grid view with category groups collapsed
+    fireEvent.click(screen.getByText("Writing Outline"));
+    fireEvent.click(await screen.findByRole("button", { name: "打开完整分类" }));
     const gridBtn = screen.getByRole("button", { name: "网格视图" });
     expect(gridBtn.getAttribute("aria-pressed")).toBe("true");
-    expect(screen.queryByText("Writing Outline")).toBeNull();
-
-    // Expand "写作" group to inspect skill cards
-    fireEvent.click(screen.getByRole("button", { name: /写作.*1 \/ 2 已启用/ }));
     expect(await screen.findByText("Writing Outline")).toBeTruthy();
     expect(screen.getByText("已启用")).toBeTruthy();
     expect(screen.getByText("未启用")).toBeTruthy();
@@ -649,7 +770,7 @@ describe("agent management (React + coss ui)", () => {
     );
   });
 
-  it("renders unmanaged local skills inside an integrated group without sidebar yellow dot and supports Reveal, single adopt with undo, and detail category adopt", async () => {
+  it("opens tool-only skills in the header popover with Reveal, conflict handling, undo, and category selection", async () => {
     const initial = baseSnapshot();
     const localFolderSkill: DiscoveredSkill = {
       path: "/Users/dev/.claude/skills/local-refactor",
@@ -736,9 +857,7 @@ describe("agent management (React + coss ui)", () => {
     const undoMove = vi.fn().mockResolvedValue(afterSingleAdopt);
 
     const desktop = createDesktop(initial, createAgentGateway());
-    desktop.scanUnmanagedIndicators = vi
-      .fn()
-      .mockResolvedValue([localFolderSkill, conflictSkill]);
+    desktop.scanUnmanagedIndicators = vi.fn().mockResolvedValue([localFolderSkill, conflictSkill]);
     desktop.library.moveSkills = moveSkills;
     desktop.library.undoMove = undoMove;
 
@@ -753,8 +872,10 @@ describe("agent management (React + coss ui)", () => {
     // Navigate to Claude Code: renders immediately from startup preload without re-scanning
     fireEvent.click(screen.getByRole("button", { name: "Claude Code" }));
 
-    // Integrated local group appears without old top Alert banner and starts collapsed
-    expect(await screen.findByText("仅在 Claude Code 中")).toBeTruthy();
+    const entry = await screen.findByRole("button", { name: "仅在 Claude Code 中 2" });
+    expect(entry.closest("header")).toBeTruthy();
+    expect(screen.queryByText(/仅在本工具|未纳入 Skill 库/)).toBeNull();
+    expect(screen.queryByRole("button", { name: "扫描并对比" })).toBeNull();
     expect(discovery.scan).not.toHaveBeenCalled();
     expect(screen.queryByText(/发现 .* 个未收进 Skill 库的 Skill/)).toBeNull();
     expect(screen.queryByText("local-refactor")).toBeNull();
@@ -768,13 +889,24 @@ describe("agent management (React + coss ui)", () => {
     fireEvent.change(search, { target: { value: "结构 outline" } });
     expect(screen.getByText("Writing Outline")).toBeTruthy();
     expect(screen.queryByText("local-refactor")).toBeNull();
+    fireEvent.click(entry);
+    const firstPanel = await screen.findByRole("dialog", { name: "仅在 Claude Code 中" });
+    expect(within(firstPanel).getByText("local-refactor")).toBeTruthy();
+    fireEvent.keyDown(firstPanel, { key: "Escape" });
+    await waitFor(() =>
+      expect(screen.queryByRole("dialog", { name: "仅在 Claude Code 中" })).toBeNull(),
+    );
+    expect(search.value).toBe("结构 outline");
     fireEvent.click(screen.getByRole("button", { name: "清空搜索" }));
     expect(document.activeElement).toBe(search);
 
-    // Local filter pill filters down to the unmanaged group and auto-expands it
-    const filterGroup = screen.getByRole("group", { name: "按分类筛选" });
-    fireEvent.click(within(filterGroup).getByRole("button", { name: /仅在本工具/ }));
-    expect(await screen.findByText("local-refactor")).toBeTruthy();
+    fireEvent.click(entry);
+    const panel = await screen.findByRole("dialog", { name: "仅在 Claude Code 中" });
+    expect(within(panel).getByRole("button", { name: "扫描并对比" })).toBeTruthy();
+    expect(within(panel).getByRole("button", { name: "对比并处理" })).toBeTruthy();
+    expect(within(panel).getByRole("button", { name: "收进无冲突项（1）" })).toBeTruthy();
+    expect(within(panel).queryByRole("button", { name: "全部收进库" })).toBeNull();
+    expect(within(panel).getByText("local-refactor")).toBeTruthy();
     expect(screen.getByText("独立文件夹")).toBeTruthy();
     expect(screen.getByText("外部软链")).toBeTruthy();
     expect(screen.getByText("同名差异")).toBeTruthy();
@@ -794,14 +926,18 @@ describe("agent management (React + coss ui)", () => {
         }),
       ),
     );
+    expect(await screen.findByRole("button", { name: "仅在 Claude Code 中 1" })).toBeTruthy();
+    fireEvent.click(within(panel).getByRole("button", { name: "关闭" }));
     fireEvent.click(await screen.findByRole("button", { name: "撤销" }));
     await waitFor(() => expect(discovery.undoBatch).toHaveBeenCalledWith("batch-single-1"));
-    expect(await screen.findByText("local-refactor")).toBeTruthy();
-
-    // Clicking the unmanaged card opens detail dialog with path and CategoryPicker
-    fireEvent.click(screen.getByText("local-refactor"));
+    fireEvent.click(await screen.findByRole("button", { name: "仅在 Claude Code 中 2" }));
+    const restored = await screen.findByRole("dialog", { name: "仅在 Claude Code 中" });
+    fireEvent.click(within(restored).getByText("local-refactor"));
     const dialog = await screen.findByRole("dialog", { name: "local-refactor" });
     expect(within(dialog).getByText(localFolderSkill.path)).toBeTruthy();
+    await waitFor(() =>
+      expect(screen.queryByRole("dialog", { name: "仅在 Claude Code 中" })).toBeNull(),
+    );
 
     // Select target category "写作" and submit
     fireEvent.click(within(dialog).getByRole("combobox", { name: "目标分类" }));
@@ -815,6 +951,64 @@ describe("agent management (React + coss ui)", () => {
         kind: "existing",
         id: "writing",
       }),
+    );
+  });
+
+  it("adds only non-conflicting rows in bulk and hides the entry when no local skills remain", async () => {
+    const initial = baseSnapshot();
+    function local(name: string): DiscoveredSkill {
+      const path = "/Users/dev/.claude/skills/" + name;
+      return {
+        path,
+        name,
+        description: null,
+        sourceDirectory: initial.agents![0].directory,
+        sourceName: "Claude Code",
+        agentId: "claude",
+        agentKind: "claudeCode",
+        status: "directory",
+        target: null,
+        fingerprint: "local-" + name,
+        identity: path,
+        reason: null,
+      };
+    }
+    const ready = [local("notes"), local("draft")];
+    const conflict = local("Writing Outline");
+    const desktop = createDesktop(initial, createAgentGateway());
+    desktop.scanUnmanagedIndicators = vi.fn().mockResolvedValue([...ready, conflict]);
+    vi.mocked(discovery.scan).mockResolvedValueOnce([conflict]).mockResolvedValueOnce([]);
+    vi.mocked(discovery.commitBatch).mockResolvedValue({
+      snapshot: initial,
+      results: ready.map(({ path }) => ({ path, skipped: false, error: null })),
+      managedCount: 2,
+      importedCount: 2,
+      backedUpCount: 2,
+      skippedCount: 0,
+      batchId: "bulk",
+    });
+    const root = document.createElement("div");
+    document.body.append(root);
+    stop = await startApp(root, desktop);
+    fireEvent.click(screen.getByRole("button", { name: "Claude Code" }));
+    const filter = await screen.findByRole("switch", { name: "仅看已启用" });
+    fireEvent.click(filter);
+    fireEvent.click(await screen.findByRole("button", { name: "仅在 Claude Code 中 3" }));
+    fireEvent.click(await screen.findByRole("button", { name: "收进无冲突项（2）" }));
+    await waitFor(() =>
+      expect(discovery.commitBatch).toHaveBeenCalledWith(
+        expect.objectContaining({ readyRows: ready, conflicts: [] }),
+      ),
+    );
+    expect(await screen.findByRole("button", { name: "仅在 Claude Code 中 1" })).toBeTruthy();
+    expect(filter.getAttribute("aria-checked")).toBe("true");
+    const panel = screen.getByRole("dialog", { name: "仅在 Claude Code 中" });
+    expect(within(panel).queryByRole("button", { name: /收进/ })).toBeNull();
+    fireEvent.click(within(panel).getByRole("button", { name: "关闭" }));
+    fireEvent.click(screen.getByRole("button", { name: "更多操作" }));
+    fireEvent.click(await screen.findByRole("menuitem", { name: "重新检查文件夹" }));
+    await waitFor(() =>
+      expect(screen.queryByRole("button", { name: /仅在 Claude Code 中/ })).toBeNull(),
     );
   });
 
@@ -895,20 +1089,16 @@ describe("agent management (React + coss ui)", () => {
     // Open Claude Code: preloaded unmanaged skill shows immediately with zero per-page scans
     fireEvent.click(screen.getByRole("button", { name: "Claude Code" }));
     expect(await screen.findByText("仅在 Claude Code 中")).toBeTruthy();
-    expect(screen.getByText("1 个仅在本工具")).toBeTruthy();
     expect(discovery.scan).not.toHaveBeenCalled();
 
-    let filterGroup = screen.getByRole("group", { name: "按分类筛选" });
-    fireEvent.click(within(filterGroup).getByRole("button", { name: /仅在本工具/ }));
+    fireEvent.click(screen.getByRole("button", { name: /仅在 .* 中 1$/ }));
     expect(await screen.findByText("claude-only-skill")).toBeTruthy();
     expect(discovery.scan).not.toHaveBeenCalled();
 
     // Switch to Codex: preloaded unmanaged skill shows immediately with zero per-page scans
     fireEvent.click(screen.getByRole("button", { name: "Codex" }));
     expect(await screen.findByText("仅在 Codex 中")).toBeTruthy();
-    expect(screen.getByText("1 个仅在本工具")).toBeTruthy();
-    filterGroup = screen.getByRole("group", { name: "按分类筛选" });
-    fireEvent.click(within(filterGroup).getByRole("button", { name: /仅在本工具/ }));
+    fireEvent.click(screen.getByRole("button", { name: /仅在 .* 中 1$/ }));
     expect(await screen.findByText("codex-only-skill")).toBeTruthy();
     expect(discovery.scan).not.toHaveBeenCalled();
 
@@ -924,8 +1114,7 @@ describe("agent management (React + coss ui)", () => {
     await waitFor(() =>
       expect(discovery.scan).toHaveBeenCalledWith([], "claude", true, true),
     );
-    filterGroup = screen.getByRole("group", { name: "按分类筛选" });
-    fireEvent.click(within(filterGroup).getByRole("button", { name: /仅在本工具/ }));
+    fireEvent.click(screen.getByRole("button", { name: /仅在 .* 中 1$/ }));
     expect(await screen.findByText("claude-refreshed-skill")).toBeTruthy();
   });
 

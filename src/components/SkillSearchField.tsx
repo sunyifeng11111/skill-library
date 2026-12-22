@@ -10,8 +10,10 @@ export function SkillSearchField({
   value,
   onChange,
   inputRef,
+  placeholder,
   className,
 }: {
+  placeholder?: string;
   value: string;
   onChange: (value: string) => void;
   inputRef: React.RefObject<HTMLInputElement | null>;
@@ -40,8 +42,8 @@ export function SkillSearchField({
       </InputGroupAddon>
       <InputGroupInput
         ref={inputRef}
-        aria-label={tr("搜索名称或用途", "Search names or descriptions")}
-        placeholder={tr("搜索 Skill", "Search skills")}
+        aria-label={placeholder ?? tr("搜索名称或用途", "Search names or descriptions")}
+        placeholder={placeholder ?? tr("搜索 Skill", "Search skills")}
         size="sm"
         type="search"
         value={value}

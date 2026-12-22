@@ -893,7 +893,7 @@ export function AppShell(): React.ReactElement {
       case "category":
         return <LibraryPage page={page} />;
       case "agent":
-        return <AgentPage agentId={page.id} />;
+        return <AgentPage key={page.id} agentId={page.id} />;
       case "scan":
         return <ScanPage initialFolders={page.initialFolders} />;
       case "updates":

@@ -1,7 +1,5 @@
 import {
-  ChevronDownIcon,
-  ChevronsDownUpIcon,
-  ChevronsUpDownIcon,
+  ArrowLeftIcon,
   FolderCogIcon,
   FolderOpenIcon,
   MoreHorizontalIcon,
@@ -20,7 +18,6 @@ import { SkillViewModeControl } from "@/components/SkillViewModeControl";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import { Collapsible, CollapsiblePanel, CollapsibleTrigger } from "@/components/ui/collapsible";
 import {
   Dialog,
   DialogDescription,
@@ -30,46 +27,29 @@ import {
   DialogPopup,
   DialogTitle,
 } from "@/components/ui/dialog";
-import {
-  Empty,
-  EmptyDescription,
-  EmptyHeader,
-  EmptyTitle,
-} from "@/components/ui/empty";
+import { Empty, EmptyDescription, EmptyHeader, EmptyTitle } from "@/components/ui/empty";
 import { Frame, FramePanel } from "@/components/ui/frame";
 import { Menu, MenuItem, MenuPopup, MenuSeparator, MenuTrigger } from "@/components/ui/menu";
 import { Switch } from "@/components/ui/switch";
 import { cn } from "@/lib/utils";
-import {
-  isAdoptableUnmanagedRow,
-  isUnmanagedRow,
-  type DiscoveredSkill,
-} from "@/shared/discovery";
+import { isAdoptableUnmanagedRow, isUnmanagedRow, type DiscoveredSkill } from "@/shared/discovery";
 import { tr } from "@/shared/language";
-import type {
-  Agent,
-  AgentAssignment,
-  CategoryTarget,
-  Skill,
-  SyncOutcome,
-} from "@/shared/library";
+import type { Agent, AgentAssignment, CategoryTarget, Skill, SyncOutcome } from "@/shared/library";
 import { skillSearchMatcher } from "@/shared/skill-search";
 import { errorText } from "@/shared/ui";
 import { skillMonogram } from "@/shared/view-mode";
+import { AgentConfiguration, type CategoryGroup } from "./AgentConfiguration";
 import { AgentDirectoryField, type AgentDirectoryState } from "./AgentDirectoryField";
-
-type CategoryFilter = "all" | "__local__" | "uncategorized" | string;
-
-interface CategoryGroup {
-  key: string;
-  id: string | null;
-  name: string;
-  skills: Skill[];
-  enabledCount: number;
-  syncing: boolean;
-}
+import { LocalSkillsPopover } from "./LocalSkillsPopover";
 
 const EMPTY_INVENTORY: DiscoveredSkill[] = [];
+
+function revealHighlightedSkill(row: HTMLLIElement | null) {
+  if (row?.parentElement) {
+    const list = row.parentElement;
+    list.scrollTop = row.offsetTop - list.offsetTop - (list.clientHeight - row.offsetHeight) / 2;
+  }
+}
 
 export function AgentPage({ agentId }: { agentId: string }): React.ReactElement | null {
   const {
@@ -93,10 +73,12 @@ export function AgentPage({ agentId }: { agentId: string }): React.ReactElement 
   const agent = snapshot?.agents?.find((item) => item.id === agentId);
 
   const [query, setQuery] = React.useState("");
-  const [selectedCategory, setSelectedCategory] = React.useState<CategoryFilter>("all");
+  const [enabledGroupsOnly, setEnabledGroupsOnly] = React.useState(false);
+  const [detailQuery, setDetailQuery] = React.useState("");
+  const [detailKey, setDetailKey] = React.useState<string | null>(null);
+  const previousScroll = React.useRef(0);
   const [onlyEnabled, setOnlyEnabled] = React.useState(false);
   const [stickyIds, setStickyIds] = React.useState<Set<string>>(() => new Set());
-  const [expandedGroups, setExpandedGroups] = React.useState<Set<string>>(() => new Set());
   const [showEmptyCategories, setShowEmptyCategories] = React.useState(false);
   const [busy, setBusy] = React.useState(false);
 
@@ -121,17 +103,6 @@ export function AgentPage({ agentId }: { agentId: string }): React.ReactElement 
   const { scrolled, scrollRef, onScroll, scrollStyle } = useScrolled(agentId, query.trim());
 
   React.useEffect(() => {
-    setQuery("");
-    setSelectedCategory("all");
-    setOnlyEnabled(false);
-    setStickyIds(new Set());
-    setExpandedGroups(new Set());
-    setShowEmptyCategories(false);
-    setDetailUnmanaged(null);
-    setAdoptTarget({ kind: "uncategorized" });
-    setAdoptTargetError(null);
-    setEditingDir(false);
-    setEditDirError(null);
     ensureAgentInventoryLoaded(agentId);
   }, [agentId, ensureAgentInventoryLoaded]);
 
@@ -186,11 +157,6 @@ export function AgentPage({ agentId }: { agentId: string }): React.ReactElement 
     return conflicts;
   }, [allUnmanagedRows, snapshot]);
 
-  const cleanUnmanagedRows = React.useMemo(
-    () => allUnmanagedRows.filter((row) => !conflictPaths.has(row.path)),
-    [allUnmanagedRows, conflictPaths],
-  );
-
   const categoryNameById = React.useMemo(
     () => new Map<string, string>((snapshot?.categories ?? []).map((cat) => [cat.id, cat.name])),
     [snapshot],
@@ -198,7 +164,10 @@ export function AgentPage({ agentId }: { agentId: string }): React.ReactElement 
 
   const { customGroups, uncategorizedGroup } = React.useMemo(() => {
     if (!snapshot || !agent) {
-      return { customGroups: [] as CategoryGroup[], uncategorizedGroup: null as CategoryGroup | null };
+      return {
+        customGroups: [] as CategoryGroup[],
+        uncategorizedGroup: null as CategoryGroup | null,
+      };
     }
     const skillsByCategory = new Map<string | null, Skill[]>();
     for (const skill of snapshot.skills) {
@@ -248,84 +217,48 @@ export function AgentPage({ agentId }: { agentId: string }): React.ReactElement 
     return { customGroups: nextCustomGroups, uncategorizedGroup: nextUncategorizedGroup };
   }, [snapshot, agent, assignments, uncategorizedLabel]);
 
+  React.useLayoutEffect(() => {
+    if (scrollRef.current) {
+      scrollRef.current.scrollTop = detailKey ? 0 : previousScroll.current;
+    }
+  }, [detailKey, scrollRef]);
+
   if (!snapshot || !agent || !gateway) return null;
 
   const enabledTotal = snapshot.skills.filter((s) => Boolean(assignments.get(s.id)?.path)).length;
 
   const trimmedQuery = query.trim();
-  const matchesQuery = skillSearchMatcher(trimmedQuery);
-  const searchMatches = trimmedQuery ? snapshot.skills.filter(matchesQuery) : [];
-  const unmanagedSearchMatches = trimmedQuery ? allUnmanagedRows.filter(matchesQuery) : [];
+  const matchesQuery = skillSearchMatcher(detailKey ? detailQuery : trimmedQuery);
+  const searchMatches = trimmedQuery && !detailKey ? snapshot.skills.filter(matchesQuery) : [];
+  const unmanagedSearchMatches =
+    trimmedQuery && !detailKey ? allUnmanagedRows.filter(matchesQuery) : [];
 
   const emptyCustomGroups = customGroups.filter((g) => g.skills.length === 0 && !g.syncing);
-  const activeGroups: CategoryGroup[] = [
-    ...customGroups.filter((g) => g.skills.length > 0 || g.syncing || showEmptyCategories),
-    ...(uncategorizedGroup ? [uncategorizedGroup] : []),
-  ];
+  const groups = uncategorizedGroup ? [...customGroups, uncategorizedGroup] : customGroups;
+  const categoryMatches =
+    trimmedQuery && !detailKey
+      ? groups.filter((group) => matchesQuery({ name: group.name, description: null }))
+      : [];
+  const detail = groups.find((group) => group.key === detailKey);
+  const detailSkills =
+    detail?.skills.filter(
+      (skill) =>
+        matchesQuery(skill) &&
+        (!onlyEnabled || assignments.get(skill.id)?.path || stickyIds.has(skill.id)),
+    ) ?? [];
 
-  const categoryFilterOptions: {
-    key: CategoryFilter;
-    label: string;
-    enabledCount: number;
-    totalCount: number;
-    isLocal?: boolean;
-  }[] = [
-    {
-      key: "all",
-      label: tr("全部", "All"),
-      enabledCount: enabledTotal,
-      totalCount: snapshot.skills.length,
-    },
-    ...(allUnmanagedRows.length > 0
-      ? [
-          {
-            key: "__local__" as const,
-            label: tr("仅在本工具", "Local only"),
-            enabledCount: allUnmanagedRows.length,
-            totalCount: allUnmanagedRows.length,
-            isLocal: true,
-          },
-        ]
-      : []),
-    ...activeGroups.map((g) => ({
-      key: g.key,
-      label: g.name,
-      enabledCount: g.enabledCount,
-      totalCount: g.skills.length,
-    })),
-  ];
+  function openCategory(group: CategoryGroup, filter: string) {
+    previousScroll.current = scrollRef.current?.scrollTop ?? 0;
+    setDetailKey(group.key);
+    setDetailQuery(filter);
+  }
 
-  const activeCategory: CategoryFilter = categoryFilterOptions.some(
-    (opt) => opt.key === selectedCategory,
-  )
-    ? selectedCategory
-    : "all";
-
-  const showUnmanagedGroup =
-    allUnmanagedRows.length > 0 &&
-    (activeCategory === "all" || activeCategory === "__local__");
-
-  const visibleGroups = activeGroups
-    .filter((group) => activeCategory === "all" || group.key === activeCategory)
-    .map((group) => {
-      const visibleSkills = onlyEnabled
-        ? group.skills.filter(
-            (skill) => Boolean(assignments.get(skill.id)?.path) || stickyIds.has(skill.id),
-          )
-        : group.skills;
-      return { ...group, visibleSkills };
-    })
-    .filter((group) => !onlyEnabled || group.visibleSkills.length > 0);
-
-  const visibleExpandableKeys = [
-    ...visibleGroups.map((group) => group.key),
-    ...(showUnmanagedGroup ? ["__local__"] : []),
-  ];
-  const allVisibleExpanded =
-    visibleExpandableKeys.length > 0 &&
-    visibleExpandableKeys.every((key) => expandedGroups.has(key));
-  const isLocalOpen = expandedGroups.has("__local__");
-
+  function closeCategory() {
+    setDetailKey(null);
+    setDetailQuery("");
+    setOnlyEnabled(false);
+    setStickyIds(new Set());
+  }
 
   async function mutate(action: () => Promise<void>) {
     if (busy) return;
@@ -468,8 +401,7 @@ export function AgentPage({ agentId }: { agentId: string }): React.ReactElement 
     const originals = enabled
       ? []
       : inventory.filter(
-          (row) =>
-            row.fingerprint === skill.fingerprint && row.identity && isUnmanagedRow(row),
+          (row) => row.fingerprint === skill.fingerprint && row.identity && isUnmanagedRow(row),
         );
 
     await mutate(async () => {
@@ -517,11 +449,7 @@ export function AgentPage({ agentId }: { agentId: string }): React.ReactElement 
     });
   }
 
-  async function handleSyncCategory(
-    currentAgent: Agent,
-    group: CategoryGroup,
-    enabling: boolean,
-  ) {
+  async function handleSyncCategory(currentAgent: Agent, group: CategoryGroup, enabling: boolean) {
     if (!gateway) return;
     await mutate(async () => {
       if (onlyEnabled && !enabling) {
@@ -570,7 +498,33 @@ export function AgentPage({ agentId }: { agentId: string }): React.ReactElement 
     });
   }
 
-  const renderSkillRow = (skill: Skill, showCategoryBadge: boolean) => {
+  const renderSync = (group: CategoryGroup) => {
+    const syncHint = tr(
+      "开启后，当前及新加入该分类的 Skill 自动生效",
+      "Current and new skills in this category turn on automatically",
+    );
+    return (
+      <div className="flex shrink-0 items-center gap-2" title={syncHint}>
+        <span
+          className={cn(
+            "select-none text-xs",
+            group.syncing ? "font-medium text-foreground" : "text-muted-foreground",
+          )}
+        >
+          {group.syncing ? tr("自动同步中", "Auto-sync on") : tr("自动同步", "Auto-sync")}
+        </span>
+        <Switch
+          aria-label={tr(`整类自动开启「${group.name}」`, `Auto-enable “${group.name}”`)}
+          checked={group.syncing}
+          disabled={busy}
+          title={syncHint}
+          onCheckedChange={(checked) => void handleSyncCategory(agent, group, checked)}
+        />
+      </div>
+    );
+  };
+
+  const renderSkillRow = (skill: Skill, showCategoryBadge: boolean, highlighted = false) => {
     const assignment = assignments.get(skill.id);
     const enabled = Boolean(assignment?.path);
     const categoryName = skill.categoryId
@@ -584,7 +538,12 @@ export function AgentPage({ agentId }: { agentId: string }): React.ReactElement 
     return (
       <li
         key={skill.id}
-        className="flex items-center justify-between gap-4 px-4 py-3 transition-colors hover:bg-accent/40"
+        aria-current={highlighted || undefined}
+        ref={highlighted ? revealHighlightedSkill : undefined}
+        className={cn(
+          "flex items-center justify-between gap-4 px-4 py-3 transition-colors hover:bg-accent/40",
+          highlighted && "bg-info/8 hover:bg-info/12",
+        )}
       >
         <button
           className="flex min-w-0 flex-1 cursor-pointer items-center gap-3 rounded-md py-0.5 text-left outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-background"
@@ -595,9 +554,7 @@ export function AgentPage({ agentId }: { agentId: string }): React.ReactElement 
             aria-hidden="true"
             className={cn(
               "flex size-8 shrink-0 items-center justify-center rounded-lg font-medium text-[11px] tracking-wide transition-opacity",
-              enabled
-                ? "bg-muted text-foreground"
-                : "bg-muted/60 text-muted-foreground opacity-60",
+              enabled ? "bg-muted text-foreground" : "bg-muted/60 text-muted-foreground opacity-60",
             )}
           >
             {skillMonogram(skill.name)}
@@ -641,10 +598,7 @@ export function AgentPage({ agentId }: { agentId: string }): React.ReactElement 
             </span>
             {skill.description && (
               <span
-                className={cn(
-                  "truncate text-muted-foreground text-xs",
-                  !enabled && "opacity-75",
-                )}
+                className={cn("truncate text-muted-foreground text-xs", !enabled && "opacity-75")}
                 title={skill.description}
               >
                 {renderEmojiSafeText(skill.description)}
@@ -941,6 +895,18 @@ export function AgentPage({ agentId }: { agentId: string }): React.ReactElement 
   };
 
   const totalSearchMatches = searchMatches.length + unmanagedSearchMatches.length;
+  const configuration = (
+    <AgentConfiguration
+      groups={trimmedQuery ? categoryMatches : groups}
+      assignments={assignments}
+      showEmpty={showEmptyCategories || Boolean(trimmedQuery)}
+      onlyEnabled={enabledGroupsOnly}
+      onOnlyEnabledChange={setEnabledGroupsOnly}
+      renderSync={renderSync}
+      renderRow={(skill, highlighted) => renderSkillRow(skill, false, highlighted)}
+      onExpand={openCategory}
+    />
+  );
 
   return (
     <section className="relative flex h-full flex-col overflow-hidden">
@@ -950,11 +916,19 @@ export function AgentPage({ agentId }: { agentId: string }): React.ReactElement 
           <SkillSearchField
             className="w-44 sm:w-56 lg:w-64"
             inputRef={searchRef}
-            value={query}
-            onChange={setQuery}
+            placeholder={
+              detail
+                ? tr("在分类中搜索", "Search in category")
+                : tr("搜索分类或 Skill", "Search categories or skills")
+            }
+            value={detail ? detailQuery : query}
+            onChange={detail ? setDetailQuery : setQuery}
           />
         }
-        breadcrumb={tr(`我的工具 ／ ${agent.name}`, `My tools / ${agent.name}`)}
+        breadcrumb={
+          tr(`我的工具 ／ ${agent.name}`, `My tools / ${agent.name}`) +
+          (detail ? ` / ${detail.name}` : "")
+        }
         scrolled={scrolled}
       />
 
@@ -979,24 +953,23 @@ export function AgentPage({ agentId }: { agentId: string }): React.ReactElement 
                     `已启用 ${enabledTotal} / ${snapshot.skills.length} 个 Skill`,
                     `${enabledTotal} of ${snapshot.skills.length} skills enabled`,
                   )}
-                  {allUnmanagedRows.length > 0 && (
-                    <>
-                      <span className="mx-1.5 opacity-50">·</span>
-                      <span>
-                        {tr(
-                          `${allUnmanagedRows.length} 个仅在本工具`,
-                          `${allUnmanagedRows.length} local only`,
-                        )}
-                      </span>
-                    </>
-                  )}
                   <span className="mx-1.5 opacity-50">·</span>
                   <span className="break-all font-mono">{agent.directory}</span>
                 </p>
               </div>
             </div>
 
-            <div className="shrink-0">
+            <div className="flex shrink-0 items-center gap-2">
+              <LocalSkillsPopover
+                agentName={agent.name}
+                rows={allUnmanagedRows}
+                conflictPaths={conflictPaths}
+                busy={busy}
+                onDetail={openUnmanagedDetail}
+                onReveal={handleOpenPath}
+                onAdopt={handleAdoptRows}
+                onCompare={() => setPage({ kind: "scan" })}
+              />
               <Menu>
                 <MenuTrigger
                   render={
@@ -1100,426 +1073,152 @@ export function AgentPage({ agentId }: { agentId: string }): React.ReactElement 
           )}
 
           {/* Search mode */}
-          {trimmedQuery ? (
-            <div className="flex flex-col gap-3">
+          {detail ? (
+            <>
               <div className="flex flex-wrap items-center justify-between gap-2">
-                <h2 aria-live="polite" className="font-medium text-muted-foreground text-sm">
-                  {tr(
-                    `匹配的 Skill · ${totalSearchMatches}`,
-                    `Matching skills · ${totalSearchMatches}`,
-                  )}
-                </h2>
-                <SkillViewModeControl value={skillViewMode} onChange={setSkillViewMode} />
+                <Button variant="ghost" size="sm" onClick={closeCategory}>
+                  <ArrowLeftIcon />
+                  {tr("返回分类", "Back to categories")}
+                </Button>
+                <div className="flex items-center gap-2">
+                  <Button
+                    aria-pressed={onlyEnabled}
+                    size="xs"
+                    variant={onlyEnabled ? "secondary" : "ghost"}
+                    onClick={() => {
+                      setOnlyEnabled(!onlyEnabled);
+                      setStickyIds(new Set());
+                    }}
+                  >
+                    {tr("仅看已启用", "Enabled only")}
+                  </Button>
+                  <SkillViewModeControl value={skillViewMode} onChange={setSkillViewMode} />
+                </div>
               </div>
-              {totalSearchMatches === 0 ? (
-                <p className="py-12 text-center text-muted-foreground text-sm">
-                  {tr("没有匹配的 Skill。", "No matching skills.")}
-                </p>
-              ) : (
-                <div className="flex flex-col gap-3.5">
-                  {searchMatches.length > 0 &&
-                    (skillViewMode === "list" ? (
-                      <Frame>
-                        <FramePanel className="overflow-hidden p-0">
-                          <ul className="divide-y">
+              <Frame>
+                <div className="flex items-center justify-between gap-3 px-3 py-2">
+                  <h2 className="truncate font-semibold text-sm" title={detail.name}>
+                    {renderEmojiSafeText(detail.name)}
+                  </h2>
+                  <span className="flex-1 text-muted-foreground text-xs whitespace-nowrap tabular-nums">
+                    {tr(
+                      `${detail.enabledCount} / ${detail.skills.length} 已启用`,
+                      `${detail.enabledCount} / ${detail.skills.length} enabled`,
+                    )}
+                  </span>
+                  {renderSync(detail)}
+                </div>
+                {detailSkills.length === 0 ? (
+                  <FramePanel className="text-muted-foreground text-xs">
+                    {detail.skills.length
+                      ? tr("当前筛选条件下没有 Skill。", "No skills match the current filter.")
+                      : tr("此分类还没有 Skill。", "This category has no skills yet.")}
+                  </FramePanel>
+                ) : skillViewMode === "list" ? (
+                  <FramePanel className="overflow-hidden p-0">
+                    <ul className="divide-y">
+                      {detailSkills.map((skill) => renderSkillRow(skill, false))}
+                    </ul>
+                  </FramePanel>
+                ) : (
+                  <ul className="grid grid-cols-1 gap-2 p-1 sm:grid-cols-2 xl:grid-cols-3">
+                    {detailSkills.map((skill) => renderSkillCard(skill, false))}
+                  </ul>
+                )}
+              </Frame>
+            </>
+          ) : trimmedQuery ? (
+            <>
+              {categoryMatches.length > 0 && configuration}
+              {(totalSearchMatches > 0 || !categoryMatches.length) && (
+                <div className="flex flex-col gap-3">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <h2 aria-live="polite" className="font-medium text-muted-foreground text-sm">
+                      {tr(
+                        `匹配的 Skill · ${totalSearchMatches}`,
+                        `Matching skills · ${totalSearchMatches}`,
+                      )}
+                    </h2>
+                    <SkillViewModeControl value={skillViewMode} onChange={setSkillViewMode} />
+                  </div>
+                  {totalSearchMatches === 0 ? (
+                    <p className="py-12 text-center text-muted-foreground text-sm">
+                      {tr("没有匹配的 Skill。", "No matching skills.")}
+                    </p>
+                  ) : (
+                    <div className="flex flex-col gap-3.5">
+                      {searchMatches.length > 0 &&
+                        (skillViewMode === "list" ? (
+                          <Frame>
+                            <FramePanel className="overflow-hidden p-0">
+                              <ul className="divide-y">
+                                {searchMatches.map((skill) =>
+                                  renderSkillRow(skill, snapshot.categories.length > 0),
+                                )}
+                              </ul>
+                            </FramePanel>
+                          </Frame>
+                        ) : (
+                          <ul className="grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-3">
                             {searchMatches.map((skill) =>
-                              renderSkillRow(skill, snapshot.categories.length > 0),
+                              renderSkillCard(skill, snapshot.categories.length > 0),
                             )}
                           </ul>
-                        </FramePanel>
-                      </Frame>
-                    ) : (
-                      <ul className="grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-3">
-                        {searchMatches.map((skill) =>
-                          renderSkillCard(skill, snapshot.categories.length > 0),
-                        )}
-                      </ul>
-                    ))}
+                        ))}
 
-                  {unmanagedSearchMatches.length > 0 && (
-                    <Frame className={skillViewMode === "grid" ? "p-1.5" : undefined}>
-                      <div className="flex items-center justify-between gap-2 px-2.5 py-1.5">
-                        <span className="font-semibold text-foreground text-xs">
-                          {tr(`仅在 ${agent.name} 中`, `Only in ${agent.name}`)}
-                        </span>
-                        <span className="text-muted-foreground text-xs tabular-nums">
-                          {tr(
-                            `${unmanagedSearchMatches.length} 项未纳入 Skill 库`,
-                            `${unmanagedSearchMatches.length} not in library`,
+                      {unmanagedSearchMatches.length > 0 && (
+                        <Frame className={skillViewMode === "grid" ? "p-1.5" : undefined}>
+                          <div className="flex items-center justify-between gap-2 px-2.5 py-1.5">
+                            <span className="font-semibold text-foreground text-xs">
+                              {tr(`仅在 ${agent.name} 中`, `Only in ${agent.name}`)}
+                            </span>
+                            <span className="text-muted-foreground text-xs tabular-nums">
+                              {tr(
+                                `${unmanagedSearchMatches.length} 项未纳入 Skill 库`,
+                                `${unmanagedSearchMatches.length} not in library`,
+                              )}
+                            </span>
+                          </div>
+                          {skillViewMode === "list" ? (
+                            <FramePanel className="overflow-hidden border-dashed p-0">
+                              <ul className="divide-y">
+                                {unmanagedSearchMatches.map(renderUnmanagedRow)}
+                              </ul>
+                            </FramePanel>
+                          ) : (
+                            <ul className="grid grid-cols-1 gap-2 p-1 sm:grid-cols-2 xl:grid-cols-3">
+                              {unmanagedSearchMatches.map(renderUnmanagedCard)}
+                            </ul>
                           )}
-                        </span>
-                      </div>
-                      {skillViewMode === "list" ? (
-                        <FramePanel className="overflow-hidden border-dashed p-0">
-                          <ul className="divide-y">
-                            {unmanagedSearchMatches.map(renderUnmanagedRow)}
-                          </ul>
-                        </FramePanel>
-                      ) : (
-                        <ul className="grid grid-cols-1 gap-2 p-1 sm:grid-cols-2 xl:grid-cols-3">
-                          {unmanagedSearchMatches.map(renderUnmanagedCard)}
-                        </ul>
+                        </Frame>
                       )}
-                    </Frame>
+                    </div>
                   )}
                 </div>
               )}
-            </div>
-          ) : snapshot.skills.length === 0 && allUnmanagedRows.length === 0 ? (
+            </>
+          ) : snapshot.skills.length === 0 && !customGroups.length && !uncategorizedGroup ? (
             <Empty>
               <EmptyHeader>
                 <EmptyTitle>{tr("Skill 库里还没有 Skill", "No skills in library")}</EmptyTitle>
                 <EmptyDescription>
-                  {tr(
-                    "先去「全部 Skill」添加，再回到这里按需开启。",
-                    "Add skills from All skills first, then enable them here.",
-                  )}
+                  {allUnmanagedRows.length
+                    ? tr(
+                        `点击上方「仅在 ${agent.name} 中」，将本地 Skill 收进库。`,
+                        `Choose “Only in ${agent.name}” above to add local skills to your library.`,
+                      )
+                    : tr(
+                        "先去「全部 Skill」添加，再回到这里按需开启。",
+                        "Add skills from All skills first, then enable them here.",
+                      )}
                 </EmptyDescription>
               </EmptyHeader>
             </Empty>
           ) : (
             <>
-              {/* Filter bar: category pills + optional sticky "Enabled only" toggle */}
-              <div className="flex flex-wrap items-center justify-between gap-2.5">
-                {categoryFilterOptions.length > 2 || allUnmanagedRows.length > 0 ? (
-                  <div
-                    aria-label={tr("按分类筛选", "Filter by category")}
-                    className="flex flex-wrap items-center gap-1.5"
-                    role="group"
-                  >
-                    {categoryFilterOptions.map((option) => {
-                      const active = activeCategory === option.key;
-                      return (
-                        <button
-                          key={option.key}
-                          aria-pressed={active}
-                          className={cn(
-                            "inline-flex h-7 max-w-48 cursor-pointer items-center gap-1.5 rounded-full px-2.5 font-medium text-xs outline-none transition-colors focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-1 focus-visible:ring-offset-background",
-                            active
-                              ? "bg-primary text-primary-foreground"
-                              : "bg-muted/70 text-muted-foreground hover:bg-muted hover:text-foreground",
-                          )}
-                          title={option.label}
-                          type="button"
-                          onClick={() => {
-                            setSelectedCategory(option.key);
-                            setStickyIds(new Set());
-                            if (option.key !== "all") {
-                              setExpandedGroups((prev) => {
-                                if (prev.has(option.key)) return prev;
-                                const next = new Set(prev);
-                                next.add(option.key);
-                                return next;
-                              });
-                            }
-                          }}
-                        >
-                          <span className="truncate">{option.label}</span>
-                          <span
-                            className={cn(
-                              "shrink-0 text-[11px] tabular-nums",
-                              active ? "opacity-75" : "text-muted-foreground/80",
-                            )}
-                          >
-                            {option.isLocal
-                              ? option.totalCount
-                              : `${option.enabledCount}/${option.totalCount}`}
-                          </span>
-                        </button>
-                      );
-                    })}
-                  </div>
-                ) : (
-                  <div />
-                )}
+              {configuration}
 
-                <div className="flex shrink-0 items-center gap-2">
-                  {visibleExpandableKeys.length > 1 && (
-                    <Button
-                      className="h-7 px-2.5 text-muted-foreground text-xs hover:text-foreground"
-                      size="xs"
-                      variant="ghost"
-                      onClick={() => {
-                        setExpandedGroups((prev) => {
-                          const next = new Set(prev);
-                          if (allVisibleExpanded) {
-                            for (const key of visibleExpandableKeys) next.delete(key);
-                          } else {
-                            for (const key of visibleExpandableKeys) next.add(key);
-                          }
-                          return next;
-                        });
-                      }}
-                    >
-                      {allVisibleExpanded ? <ChevronsDownUpIcon /> : <ChevronsUpDownIcon />}
-                      <span>
-                        {allVisibleExpanded
-                          ? tr("全部收起", "Collapse all")
-                          : tr("全部展开", "Expand all")}
-                      </span>
-                    </Button>
-                  )}
-                  <button
-                    aria-pressed={onlyEnabled}
-                    className={cn(
-                      "inline-flex h-7 cursor-pointer items-center gap-1.5 rounded-lg px-2.5 text-xs outline-none transition-colors focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-1 focus-visible:ring-offset-background",
-                      onlyEnabled
-                        ? "bg-secondary font-medium text-foreground"
-                        : "text-muted-foreground hover:bg-accent hover:text-foreground",
-                    )}
-                    type="button"
-                    onClick={() => {
-                      const nextOnlyEnabled = !onlyEnabled;
-                      setOnlyEnabled(nextOnlyEnabled);
-                      setStickyIds(new Set());
-                      if (nextOnlyEnabled) {
-                        const targetKeys = activeGroups
-                          .filter(
-                            (group) =>
-                              (activeCategory === "all" || group.key === activeCategory) &&
-                              group.enabledCount > 0,
-                          )
-                          .map((group) => group.key);
-                        if (targetKeys.length > 0) {
-                          setExpandedGroups((prev) => {
-                            const next = new Set(prev);
-                            for (const key of targetKeys) next.add(key);
-                            return next;
-                          });
-                        }
-                      }
-                    }}
-                  >
-                    <span
-                      aria-hidden="true"
-                      className={cn(
-                        "size-1.5 rounded-full transition-colors",
-                        onlyEnabled ? "bg-primary" : "bg-muted-foreground/40",
-                      )}
-                    />
-                    <span>{tr("仅看已启用", "Enabled only")}</span>
-                  </button>
-                  <SkillViewModeControl value={skillViewMode} onChange={setSkillViewMode} />
-                </div>
-              </div>
-
-              {/* Unified Category Groups + Integrated Local Group */}
-              {visibleGroups.length === 0 && !showUnmanagedGroup ? (
-                <div className="flex flex-col items-center gap-3 py-12 text-center">
-                  <p className="text-muted-foreground text-sm">
-                    {onlyEnabled
-                      ? tr(
-                          "当前还没有已启用的 Skill。",
-                          "No skills are enabled in this view yet.",
-                        )
-                      : tr("当前筛选条件下没有 Skill。", "No skills match the current filter.")}
-                  </p>
-                  <div className="flex items-center gap-2">
-                    {onlyEnabled && (
-                      <Button
-                        size="xs"
-                        variant="outline"
-                        onClick={() => {
-                          setOnlyEnabled(false);
-                          setStickyIds(new Set());
-                        }}
-                      >
-                        {tr("显示全部 Skill", "Show all skills")}
-                      </Button>
-                    )}
-                    {activeCategory !== "all" && (
-                      <Button
-                        size="xs"
-                        variant="outline"
-                        onClick={() => {
-                          setSelectedCategory("all");
-                          setStickyIds(new Set());
-                        }}
-                      >
-                        {tr("查看全部分类", "Show all categories")}
-                      </Button>
-                    )}
-                  </div>
-                </div>
-              ) : (
-                <div className="flex flex-col gap-3.5">
-                  {visibleGroups.map((group) => {
-                    const isOpen = expandedGroups.has(group.key);
-                    const syncAriaLabel = tr(
-                      `整类自动开启「${group.name}」`,
-                      `Auto-enable “${group.name}”`,
-                    );
-                    const syncHint = tr(
-                      "开启后，当前及新加入该分类的 Skill 自动生效",
-                      "New skills in this category turn on automatically",
-                    );
-
-                    return (
-                      <Frame key={group.key}>
-                        <Collapsible
-                          open={isOpen}
-                          onOpenChange={(open) => {
-                            setExpandedGroups((prev) => {
-                              const next = new Set(prev);
-                              if (open) next.add(group.key);
-                              else next.delete(group.key);
-                              return next;
-                            });
-                          }}
-                        >
-                          <div className="flex items-center justify-between gap-3 px-3 py-2">
-                            <CollapsibleTrigger className="flex min-w-0 flex-1 cursor-pointer items-center gap-2 rounded-md py-0.5 text-left outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-1 focus-visible:ring-offset-muted">
-                              <ChevronDownIcon
-                                className={cn(
-                                  "size-4 shrink-0 text-muted-foreground transition-transform duration-150",
-                                  !isOpen && "-rotate-90",
-                                )}
-                              />
-                              <span
-                                className="truncate font-semibold text-foreground text-sm"
-                                title={group.name}
-                              >
-                                {renderEmojiSafeText(group.name)}
-                              </span>
-                              <span className="shrink-0 text-muted-foreground text-xs tabular-nums">
-                                {tr(
-                                  `${group.enabledCount} / ${group.skills.length} 已启用`,
-                                  `${group.enabledCount} / ${group.skills.length} enabled`,
-                                )}
-                              </span>
-                            </CollapsibleTrigger>
-
-                            <div
-                              className="flex shrink-0 items-center gap-2"
-                              title={syncHint}
-                            >
-                              <span
-                                className={cn(
-                                  "select-none text-xs",
-                                  group.syncing
-                                    ? "font-medium text-foreground"
-                                    : "text-muted-foreground",
-                                )}
-                              >
-                                {group.syncing
-                                  ? tr("自动同步中", "Auto-sync on")
-                                  : tr("自动同步", "Auto-sync")}
-                              </span>
-                              <Switch
-                                aria-label={syncAriaLabel}
-                                checked={group.syncing}
-                                disabled={busy}
-                                title={syncHint}
-                                onCheckedChange={(checked) =>
-                                  void handleSyncCategory(agent, group, checked)
-                                }
-                              />
-                            </div>
-                          </div>
-
-                          <CollapsiblePanel>
-                            {group.visibleSkills.length === 0 ? (
-                              <FramePanel className="overflow-hidden p-0">
-                                <p className="px-4 py-4 text-muted-foreground text-xs">
-                                  {tr("此分类还没有 Skill。", "This category has no skills yet.")}
-                                </p>
-                              </FramePanel>
-                            ) : skillViewMode === "list" ? (
-                              <FramePanel className="overflow-hidden p-0">
-                                <ul className="divide-y">
-                                  {group.visibleSkills.map((skill) => renderSkillRow(skill, false))}
-                                </ul>
-                              </FramePanel>
-                            ) : (
-                              <ul className="grid grid-cols-1 gap-2 p-1 sm:grid-cols-2 xl:grid-cols-3">
-                                {group.visibleSkills.map((skill) => renderSkillCard(skill, false))}
-                              </ul>
-                            )}
-                          </CollapsiblePanel>
-                        </Collapsible>
-                      </Frame>
-                    );
-                  })}
-
-                  {showUnmanagedGroup && (
-                    <Frame key="__local__">
-                      <Collapsible
-                        open={isLocalOpen}
-                        onOpenChange={(open) => {
-                          setExpandedGroups((prev) => {
-                            const next = new Set(prev);
-                            if (open) next.add("__local__");
-                            else next.delete("__local__");
-                            return next;
-                          });
-                        }}
-                      >
-                        <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-2">
-                          <CollapsibleTrigger className="flex min-w-0 flex-1 cursor-pointer items-center gap-2 rounded-md py-0.5 text-left outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-1 focus-visible:ring-offset-muted">
-                            <ChevronDownIcon
-                              className={cn(
-                                "size-4 shrink-0 text-muted-foreground transition-transform duration-150",
-                                !isLocalOpen && "-rotate-90",
-                              )}
-                            />
-                            <span className="truncate font-semibold text-foreground text-sm">
-                              {tr(`仅在 ${agent.name} 中`, `Only in ${agent.name}`)}
-                            </span>
-                            <span className="shrink-0 text-muted-foreground text-xs tabular-nums">
-                              {tr(
-                                `${allUnmanagedRows.length} 项未纳入 Skill 库`,
-                                `${allUnmanagedRows.length} not in library`,
-                              )}
-                            </span>
-                          </CollapsibleTrigger>
-
-                          <div className="flex shrink-0 items-center gap-1.5">
-                            <Button
-                              disabled={busy}
-                              size="xs"
-                              variant="ghost"
-                              onClick={() => setPage({ kind: "scan" })}
-                            >
-                              {tr("扫描页对比…", "Compare in Scan…")}
-                            </Button>
-                            {cleanUnmanagedRows.length > 0 && (
-                              <Button
-                                disabled={busy}
-                                size="xs"
-                                onClick={() => void handleAdoptRows(cleanUnmanagedRows)}
-                              >
-                                {cleanUnmanagedRows.length === allUnmanagedRows.length
-                                  ? tr("全部收进 Skill 库", "Add all to library")
-                                  : tr(
-                                      `收进无冲突项（${cleanUnmanagedRows.length}）`,
-                                      `Add ready (${cleanUnmanagedRows.length})`,
-                                    )}
-                              </Button>
-                            )}
-                          </div>
-                        </div>
-
-                        <CollapsiblePanel>
-                          {skillViewMode === "list" ? (
-                            <FramePanel className="overflow-hidden border-dashed p-0">
-                              <ul className="divide-y">
-                                {allUnmanagedRows.map(renderUnmanagedRow)}
-                              </ul>
-                            </FramePanel>
-                          ) : (
-                            <ul className="grid grid-cols-1 gap-2 p-1 sm:grid-cols-2 xl:grid-cols-3">
-                              {allUnmanagedRows.map(renderUnmanagedCard)}
-                            </ul>
-                          )}
-                        </CollapsiblePanel>
-                      </Collapsible>
-                    </Frame>
-                  )}
-                </div>
-              )}
-
-              {/* Subtle empty categories toggle */}
-              {emptyCustomGroups.length > 0 && activeCategory === "all" && !onlyEnabled && (
+              {emptyCustomGroups.length > 0 && !enabledGroupsOnly && (
                 <div className="flex justify-end px-1">
                   <button
                     className="cursor-pointer rounded text-muted-foreground text-xs underline-offset-4 outline-none transition-colors hover:text-foreground hover:underline focus-visible:ring-2 focus-visible:ring-ring"
@@ -1609,10 +1308,7 @@ export function AgentPage({ agentId }: { agentId: string }): React.ReactElement 
                 {conflictPaths.has(detailUnmanaged.path) ? (
                   <Alert variant="warning">
                     <AlertTitle>
-                      {tr(
-                        "发现同名但内容不同的版本",
-                        "Same name with different content found",
-                      )}
+                      {tr("发现同名但内容不同的版本", "Same name with different content found")}
                     </AlertTitle>
                     <AlertDescription>
                       {tr(
